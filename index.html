@@ -416,7 +416,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     </div>
   </div>
   <div class="modal" id="sheet" role="dialog" aria-modal="true" hidden></div>
-  <input id="foto-file" type="file" accept="image/*" hidden>
+  <input id="foto-file" type="file" accept="image/*" multiple hidden>
   <footer>
     <div class="toolbar" id="toolbar">
       <button class="btn" id="exp-json" type="button">Exportar dados</button>
@@ -440,7 +440,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
 <script src="firebase-config.js"></script>
 <script>
 (function () {
-  var VERSION = "1.12.3";
+  var VERSION = "1.13";
   var KEY = "manutencao-quadro-v0";
   var OLD_DAYS = 30;
   var DEFAULT_COLS = [
@@ -488,6 +488,12 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   if (!state || !Array.isArray(state.tasks)) state = { next: 1, example: false, hideNotice: true, tasks: [] };
   if (!Array.isArray(state.cols) || !state.cols.length) state.cols = DEFAULT_COLS.map(function (c) { return { id: c.id, name: c.name, shift: c.shift }; });
   state.tasks.forEach(function (t) { if (!t.created) t.created = todayIso; delete t.due; });
+  (function () {
+    var seen = {}, mx = Math.max(0, (Number(state.next) || 1) - 1);
+    state.tasks.forEach(function (t) { var r = /^OS-(\d+)$/.exec(t.id || ""); if (r) mx = Math.max(mx, +r[1]); });
+    state.tasks.forEach(function (t) { if (!t.id || seen[t.id]) t.id = "OS-" + pad(++mx); seen[t.id] = 1; });
+    state.next = mx + 1;
+  })();
   if (state.seed !== SEED_VERSION) {
     if (state.example) {
       state.tasks = state.tasks.filter(function (t) { return EXAMPLE_IDS.indexOf(t.id) < 0; });
@@ -579,7 +585,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     state.evSeed = "1.4";
   }
   state.ver = VERSION;
-  var ui = { adding: null, editing: null, settings: false, removing: null, filter: null, view: "quadro", wopen: false, wmode: "ambos", cal: { month: todayIso.slice(0, 7), form: null }, dash: { status: "todas", from: null, to: null }, func: { draft: null, editId: null, removing: null } };
+  var ui = { drafts: {}, adding: null, editing: null, settings: false, removing: null, filter: null, view: "quadro", wopen: false, wmode: "ambos", cal: { month: todayIso.slice(0, 7), form: null }, dash: { status: "todas", from: null, to: null }, func: { draft: null, editId: null, removing: null } };
   function matches(t) {
     if (t.done) return false;
     if (!ui.filter) return true;
@@ -626,20 +632,37 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   function daysLabel(n) { return n === 0 ? "Aberta hoje" : n === 1 ? "1 dia em aberto" : n + " dias em aberto"; }
   function colLabel(c) { var s = SHIFTS.filter(function (x) { return x.id === c.shift; })[0]; return c.name + " (" + s.name.toLowerCase() + ")"; }
   function pad(n) { return String(n).padStart(3, "0"); }
+  /* número novo: nunca repete um número de tarefa (nem de foto) já existente */
+  function maxOs(extra) {
+    var m = Math.max(0, (Number(state.next) || 1) - 1);
+    var scan = function (id) { var r = /^OS-(\d+)$/.exec(id || ""); if (r) m = Math.max(m, +r[1]); };
+    state.tasks.forEach(function (t) { scan(t.id); });
+    (extra || []).forEach(function (t) { scan(t.id); });
+    if (typeof cloud !== "undefined" && cloud && cloud.fotos) cloud.fotos.forEach(function (f) { scan(f.task); });
+    return m;
+  }
+  function newTaskId(extra) { var n = maxOs(extra) + 1; state.next = n + 1; return "OS-" + pad(n); }
 
   function formFor(task, colId) {
     var isNew = !task;
     var t = task || { title: "", prio: "", local: "" };
     var uid = (isNew ? "new-" + colId : task.id);
+    var dr = ui.drafts[uid] || null;
+    if (dr) t = { title: dr.t, prio: dr.p, local: dr.l };
     var title = h("input", { id: "t-" + uid, type: "text", required: "required", value: t.title, maxlength: "120" });
     var prio = h("select", { id: "p-" + uid, required: isNew ? "required" : false },
       [h("option", { value: "", text: isNew ? "Selecione…" : SEM, selected: !PRIO[t.prio] ? "selected" : false })].concat(Object.keys(PRIO).map(function (k) { return h("option", { value: k, text: PRIO[k], selected: k === t.prio ? "selected" : false }); })));
     var local = h("input", { id: "l-" + uid, type: "text", value: t.local, maxlength: "60" });
+    var keep = function (f) { return function () { ui.drafts[uid] = { t: title.value, p: prio.value, l: local.value, f: f }; }; };
+    [["t", title], ["p", prio], ["l", local]].forEach(function (x) {
+      x[1].addEventListener("input", keep(x[0])); x[1].addEventListener("change", keep(x[0])); x[1].addEventListener("focus", function () { if (ui.drafts[uid]) ui.drafts[uid].f = x[0]; });
+    });
     var form = h("form", { class: "edit", onsubmit: function (e) {
       e.preventDefault();
       var v = title.value.trim(); if (!v) return;
+      delete ui.drafts[uid];
       if (isNew) {
-        state.tasks.push({ id: "OS-" + pad(state.next++), col: colId, title: v, prio: prio.value, local: local.value.trim(), created: todayIso });
+        state.tasks.push({ id: newTaskId(), col: colId, title: v, prio: prio.value, local: local.value.trim(), created: todayIso });
       } else {
         task.title = v; task.prio = prio.value; task.local = local.value.trim();
       }
@@ -649,11 +672,12 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
       h("label", { for: prio.id }, ["Tempo × custo", prio]),
       h("label", { for: local.id }, ["Local", local]),
       h("div", { class: "actions" }, [
-        h("button", { class: "btn", type: "button", text: "Cancelar", onclick: function () { ui.adding = null; ui.editing = null; render(); } }),
+        h("button", { class: "btn", type: "button", text: "Cancelar", onclick: function () { delete ui.drafts[uid]; ui.adding = null; ui.editing = null; render(); } }),
         h("button", { class: "btn primary", type: "submit", text: isNew ? "Adicionar" : "Salvar" })
       ])
     ]);
-    setTimeout(function () { title.focus(); }, 0);
+    var focusEl = dr && dr.f === "p" ? prio : dr && dr.f === "l" ? local : title;
+    setTimeout(function () { try { focusEl.focus(); } catch (x) {} }, 0);
     return form;
   }
 
@@ -677,7 +701,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
         h("span", null, [
           shareBtn(task),
           photoBtn(task),
-          h("button", { class: "icon-btn", type: "button", text: "Editar", onclick: function () { ui.editing = task.id; ui.adding = null; render(); } }),
+          h("button", { class: "icon-btn", type: "button", text: "Editar", onclick: function () { ui.drafts = {}; ui.editing = task.id; ui.adding = null; render(); } }),
           h("button", { class: "icon-btn del", type: "button", text: "Excluir", onclick: function () { removeTask(task.id); } })
         ])
       ])
@@ -723,7 +747,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     var col = h("section", { class: "col", "aria-label": c.name + ", " + SHIFTS.filter(function (s) { return s.id === c.shift; })[0].name }, [
       h("div", { class: "col-head" }, [h("h2", { text: c.name }), h("span", { class: "count", text: ui.filter ? tasks.length + " de " + all.length : tasks.length + (tasks.length === 1 ? " tarefa" : " tarefas") })]),
       list,
-      ui.adding === c.id ? formFor(null, c.id) : h("button", { class: "add-btn", type: "button", text: "+ Adicionar tarefa", onclick: function () { ui.adding = c.id; ui.editing = null; render(); } })
+      ui.adding === c.id ? formFor(null, c.id) : h("button", { class: "add-btn", type: "button", text: "+ Adicionar tarefa", onclick: function () { ui.drafts = {}; ui.adding = c.id; ui.editing = null; render(); } })
     ]);
     col.addEventListener("dragover", function (e) {
       e.preventDefault(); e.dataTransfer.dropEffect = "move";
@@ -1622,18 +1646,70 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     var e = document.getElementById("cloud"); if (!e) return;
     e.textContent = t; if (k) e.setAttribute("data-s", k); else e.removeAttribute("data-s");
   }
+  /* ----- mesclagem: o que foi criado/alterado em outro aparelho não é apagado ao gravar ----- */
+  var KNOWN_KEY = "manutencao-known-v1";
+  function stab(o) {
+    if (Array.isArray(o)) return "[" + o.map(stab).join(",") + "]";
+    if (o && typeof o === "object") return "{" + Object.keys(o).sort().filter(function (k) { return o[k] !== undefined; }).map(function (k) { return JSON.stringify(k) + ":" + stab(o[k]); }).join(",") + "}";
+    return JSON.stringify(o === undefined ? null : o);
+  }
+  function listMap(a) { var m = {}; (a || []).forEach(function (x) { m[x.id] = stab(x); }); return m; }
+  function sameMap(a, b) { var x = listMap(a), y = listMap(b), kx = Object.keys(x), ky = Object.keys(y); return kx.length === ky.length && kx.every(function (k) { return x[k] === y[k]; }); }
+  function knownLoad() { try { var k = JSON.parse(localStorage.getItem(KNOWN_KEY)); return k && k.t && k.e && k.c ? k : null; } catch (e) { return null; } }
+  function knownSave(k) { try { if (k) localStorage.setItem(KNOWN_KEY, JSON.stringify(k)); else localStorage.removeItem(KNOWN_KEY); } catch (e) {} }
+  function knownOf(n) { return { t: listMap(n.tasks), e: listMap(n.events || []), c: listMap(n.cols) }; }
+  cloud.known = knownLoad();
+  function snapN() { return normalizeBackup({ cols: state.cols, tasks: state.tasks, events: state.events, evTypes: state.evTypes, next: state.next }); }
+  function mergeList(loc, rem, km, gen) {
+    var lm = {}, rm = {}, out = [], clash = [];
+    loc.forEach(function (x) { lm[x.id] = stab(x); });
+    rem.forEach(function (x) { rm[x.id] = x; });
+    loc.forEach(function (x) {
+      var r = rm[x.id], k = km[x.id];
+      if (!r) { if (k === undefined || k !== lm[x.id]) out.push(x); }
+      else if (k === undefined) { out.push(x); if (gen && stab(r) !== lm[x.id]) clash.push(x); }
+      else out.push(k === lm[x.id] ? r : x);
+    });
+    rem.forEach(function (r) {
+      if (lm[r.id] === undefined) { if (km[r.id] === undefined) out.push(r); }
+      else if (gen && km[r.id] === undefined && stab(r) !== lm[r.id]) out.push(r);
+    });
+    clash.forEach(function (x) { x.id = gen(out); });
+    return out;
+  }
+  function evGen(all) { var m = 0; all.forEach(function (e) { var r = /^EV-(\d+)$/.exec(e.id || ""); if (r) m = Math.max(m, +r[1]); }); return "EV-" + (m + 1); }
+  /* junta o que está na nuvem (rem, já normalizado) com o que está neste aparelho; retorna true se mudou algo aqui */
+  function mergeInto(rem) {
+    var ln = snapN(), k = cloud.known;
+    if (!ln || !k) return null;
+    var T = mergeList(ln.tasks, rem.tasks, k.t, function (all) { return newTaskId(all); });
+    var E = mergeList(ln.events || [], rem.events || [], k.e, evGen);
+    var C = mergeList(ln.cols, rem.cols, k.c, null);
+    var changed = !(sameMap(T, ln.tasks) && sameMap(E, ln.events || []) && sameMap(C, ln.cols));
+    var nx = Math.max(Number(state.next) || 1, Number(rem.next) || 1);
+    T.forEach(function (t) { var r = /^OS-(\d+)$/.exec(t.id || ""); if (r) nx = Math.max(nx, +r[1] + 1); });
+    if (changed) { state.tasks = T; state.events = E; state.cols = C; }
+    state.next = nx;
+    return { changed: changed, tasks: T, events: E, cols: C };
+  }
   function cloudPush() {
     if (!cloud.ready || !cloud.ref || !cloud.granted) return;
     clearTimeout(cloud.timer);
     cloud.timer = setTimeout(function () {
       var fb = cloud.fb;
-      var data = JSON.parse(JSON.stringify({ cols: state.cols, tasks: state.tasks, events: state.events, next: state.next, seed: state.seed || "", evSeed: state.evSeed || "", v: VERSION, by: CLIENT }));
-      if (typesCustom()) data.evTypes = JSON.parse(JSON.stringify(state.evTypes));
-      if (state.ferias.length) data.ferias = JSON.parse(JSON.stringify(state.ferias));
-      data.updatedAt = fb.serverTimestamp();
       cloudStatus("Salvando na nuvem…", "wait");
-      Promise.resolve(fb.setDoc(cloud.ref, data)).then(
-        function () { cloudStatus("Sincronizado", "ok"); },
+      var pre = (cloud.known && fb.getDoc)
+        ? Promise.resolve(fb.getDoc(cloud.ref)).then(function (sn) { return sn && sn.exists && sn.exists() ? normalizeBackup(sn.data()) : null; }, function () { return null; })
+        : Promise.resolve(null);
+      pre.then(function (rem) {
+        if (rem) { var m = mergeInto(rem); if (m && m.changed) { localSave(); render(); } }
+        var data = JSON.parse(JSON.stringify({ cols: state.cols, tasks: state.tasks, events: state.events, next: state.next, seed: state.seed || "", evSeed: state.evSeed || "", v: VERSION, by: CLIENT }));
+        if (typesCustom()) data.evTypes = JSON.parse(JSON.stringify(state.evTypes));
+        if (state.ferias.length) data.ferias = JSON.parse(JSON.stringify(state.ferias));
+        data.updatedAt = fb.serverTimestamp();
+        return Promise.resolve(fb.setDoc(cloud.ref, data));
+      }).then(
+        function () { var n = snapN(); if (n) { cloud.known = knownOf(n); knownSave(cloud.known); } cloudStatus("Sincronizado", "ok"); },
         function (e) { cloudStatus("Erro ao salvar na nuvem: " + ((e && e.code) || "desconhecido") + ". Os dados continuam salvos neste aparelho.", "err"); }
       );
     }, 400);
@@ -1641,14 +1717,19 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   function applyRemote(d) {
     var n = normalizeBackup(d);
     if (!n) return;
-    state.cols = n.cols; state.tasks = n.tasks; state.next = n.next; state.events = n.events || [];
     state.evTypes = n.evTypes || defTypes(); syncCats();
+    var m = cloud.known ? mergeInto(n) : null, again = false;
+    if (!m) { state.cols = n.cols; state.tasks = n.tasks; state.next = n.next; state.events = n.events || []; }
+    else if (sameMap(state.tasks, n.tasks) && sameMap(state.events, n.events || []) && sameMap(state.cols, n.cols)) { state.cols = n.cols; state.tasks = n.tasks; state.events = n.events || []; state.next = Math.max(state.next, n.next); }
+    else again = true;
+    cloud.known = knownOf(n); knownSave(cloud.known);
     state.ferias = canFunc() ? deriveFerias() : (n.ferias || []);
     state.seed = SEED_VERSION; state.evSeed = "1.4"; state.example = false; state.hideNotice = true;
     if (ui.editing && !state.tasks.some(function (t) { return t.id === ui.editing; })) ui.editing = null;
     if (ui.adding && !state.cols.some(function (c) { return c.id === ui.adding; })) ui.adding = null;
     if (ui.cal.form && ui.cal.form.id && !state.events.some(function (e) { return e.id === ui.cal.form.id; })) ui.cal.form = null;
     localSave(); render();
+    if (again) cloudPush();
   }
   function stopAll() {
     if (cloud.unsub) { try { cloud.unsub(); } catch (e) {} }
@@ -1719,7 +1800,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     cloud.granted = false; stopAll();
     if (wipe && !cloud.admin) {
       try { localStorage.removeItem(KEY); } catch (e) {}
-      state.tasks = []; state.events = []; state.funcionarios = []; state.ferias = [];
+      state.tasks = []; state.events = []; state.funcionarios = []; state.ferias = []; cloud.known = null; knownSave(null);
     }
     ui.sheet = null; ui.adding = null; ui.editing = null;
     render();
@@ -1851,22 +1932,37 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     if (cloud.granted) fotosOf(id).forEach(function (f) { Promise.resolve(cloud.fb.deleteDoc(cloud.fb.doc(cloud.db, "fotos", f.id))).catch(function () {}); });
     render();
   }
+  function openPicker() { var f = document.getElementById("foto-file"); try { f.value = ""; } catch (x) {} f.click(); }
+  /* confere login do Google e acesso à pasta ANTES de abrir a galeria */
+  function testDrive() {
+    var id = cloud.cfg.driveFolderId, url = DAPI + "files/" + encodeURIComponent(id) + "?fields=id,trashed";
+    var once = function () { return driveFetch(url).then(function (f) { if (f && f.id === id && !f.trashed) { setConnected(id); return true; } var e = new Error("pasta"); e.status = 404; throw e; }); };
+    return once().catch(function (e) { if (e && e.status === 401) return once(); throw e; });
+  }
   function addPhoto(task) {
-    if (!driveConnected()) {
-      if (!cloud.cfg.driveFolderId) { ui.sheet = { kind: "drive", msg: "A administradora ainda não criou a pasta de fotos." }; render(); return; }
-      checkFolder("Pasta conectada neste aparelho. Toque em Foto de novo para enviar.", "Conecte-se à pasta de fotos antes de enviar fotos.");
-      return;
-    }
-    if (fotosOf(task.id).length >= FOTO_MAX) { ui.sheet = { kind: "aviso", msg: "Esta tarefa já tem " + FOTO_MAX + " fotos. Apague uma para enviar outra." }; render(); return; }
+    if (!cloud.cfg.driveFolderId) { ui.sheet = { kind: "drive", msg: "A administradora ainda não criou a pasta de fotos." }; render(); return; }
+    var free = FOTO_MAX - fotosOf(task.id).length;
+    if (free <= 0) { ui.sheet = { kind: "aviso", msg: "Esta tarefa já tem " + FOTO_MAX + " fotos. Apague uma para enviar outra." }; render(); return; }
     ui.fotoTask = task;
-    document.getElementById("foto-file").click();
+    var s = ui.sheet = { kind: "foto-teste", task: task, msg: "Testando o Drive…", free: free }; render();
+    testDrive().then(function () {
+      if (ui.sheet !== s) return;
+      s.ok = true; s.msg = "Drive funcionando. Escolha até " + free + (free === 1 ? " foto." : " fotos.");
+      if (navigator.userActivation && navigator.userActivation.isActive) { ui.sheet = null; render(); openPicker(); }
+      else render();
+    }, function (e) { if (ui.sheet !== s) return; s.fail = true; s.msg = driveErrText(e); render(); });
   }
   document.getElementById("foto-file").addEventListener("change", function (e) {
-    var f = e.target.files && e.target.files[0];
+    var all = Array.prototype.slice.call(e.target.files || []);
     try { e.target.value = ""; } catch (x) {}
-    if (!f || !ui.fotoTask) return;
-    if (!/^image\//.test(f.type)) { ui.sheet = { kind: "aviso", msg: "Escolha um arquivo de imagem." }; render(); return; }
-    ui.sheet = { kind: "foto-novo", task: ui.fotoTask, file: f, tipo: "antes", url: URL.createObjectURL(f) }; render();
+    var task = ui.fotoTask; if (!all.length || !task) return;
+    var imgs = all.filter(function (f) { return /^image\//.test(f.type); });
+    if (!imgs.length) { ui.sheet = { kind: "aviso", msg: "Escolha arquivos de imagem." }; render(); return; }
+    var free = Math.max(0, FOTO_MAX - fotosOf(task.id).length), use = imgs.slice(0, free), msg = "";
+    if (imgs.length < all.length) msg = "Arquivos que não são imagem foram ignorados. ";
+    if (imgs.length > use.length) msg += "Só cabem " + free + " foto(s) nesta tarefa (limite de " + FOTO_MAX + "); as demais foram ignoradas.";
+    if (!use.length) { ui.sheet = { kind: "aviso", msg: "Esta tarefa já tem " + FOTO_MAX + " fotos. Apague uma para enviar outra." }; render(); return; }
+    ui.sheet = { kind: "foto-novo", task: task, msg: msg.trim(), items: use.map(function (f) { return { file: f, tipo: "antes", url: URL.createObjectURL(f) }; }) }; render();
   });
 
   function shrink(file, max, q) {
@@ -2011,7 +2107,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   }
 
   /* ----- janelas (usuários, Drive, fotos) ----- */
-  function closeSheet() { if (ui.sheet && ui.sheet.url) { try { URL.revokeObjectURL(ui.sheet.url); } catch (e) {} } ui.sheet = null; render(); }
+  function closeSheet() { if (ui.sheet && ui.sheet.url) { try { URL.revokeObjectURL(ui.sheet.url); } catch (e) {} } if (ui.sheet && ui.sheet.items) ui.sheet.items.forEach(function (it) { try { URL.revokeObjectURL(it.url); } catch (e) {} }); ui.sheet = null; render(); }
   function renderSheet() {
     var m = document.getElementById("sheet"), s = ui.sheet;
     m.textContent = ""; m.hidden = !s;
@@ -2021,6 +2117,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     m.onclick = function (e) { if (e.target === m) closeSheet(); };
     if (s.kind === "users") sheetUsers(box, s);
     else if (s.kind === "drive") sheetDrive(box, s);
+    else if (s.kind === "foto-teste") sheetTeste(box, s);
     else if (s.kind === "foto-novo") sheetNovo(box, s);
     else if (s.kind === "foto-ver") sheetVer(box, s);
     else if (s.kind === "enviar") sheetEnviar(box, s);
@@ -2146,37 +2243,56 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     box.appendChild(h("div", { class: "actions" }, acts));
   }
 
+  function sheetTeste(box, s) {
+    box.appendChild(h("h2", { text: "Fotos · " + s.task.id }));
+    addTo(box, msgLine(s));
+    var acts = [h("button", { class: "btn", type: "button", text: "Cancelar", onclick: closeSheet })];
+    if (s.ok) acts.push(h("button", { class: "btn primary", type: "button", text: "Escolher fotos", onclick: function () { ui.sheet = null; render(); openPicker(); } }));
+    if (s.fail) acts.push(h("button", { class: "btn primary", type: "button", text: "Fotos e Drive", onclick: function () { ui.sheet = { kind: "drive", msg: s.msg }; render(); } }));
+    box.appendChild(h("div", { class: "actions" }, acts));
+  }
   function sheetNovo(box, s) {
-    var task = s.task;
-    box.appendChild(h("h2", { text: "Nova foto · " + task.id }));
-    var img = h("img", { alt: "Prévia da foto", style: "max-width:100%;max-height:40vh;object-fit:contain;border-radius:4px;background:var(--col)" });
-    img.src = s.url;
-    box.appendChild(img);
-    box.appendChild(h("div", { role: "radiogroup", "aria-label": "Tipo da foto" }, Object.keys(TIPOS).map(function (k) {
-      return h("label", { class: "opt" }, [h("input", { type: "radio", name: "tp", value: k, checked: s.tipo === k ? "checked" : false, disabled: s.busy ? "disabled" : false, onchange: function () { s.tipo = k; } }), TIPOS[k]]);
-    })));
+    var task = s.task, n = s.items.length;
+    box.appendChild(h("h2", { text: (n === 1 ? "Nova foto · " : n + " fotos · ") + task.id }));
+    s.items.forEach(function (it, i) {
+      var img = h("img", { alt: "Prévia da foto " + (i + 1), style: "width:" + (n === 1 ? "100%;max-height:40vh;object-fit:contain" : "64px;height:64px;object-fit:cover") + ";border-radius:4px;background:var(--col)" });
+      img.src = it.url;
+      var sel = h("select", { "aria-label": "Tipo da foto " + (i + 1), disabled: s.busy ? "disabled" : false, onchange: function (e) { it.tipo = e.target.value; } },
+        Object.keys(TIPOS).map(function (k) { return h("option", { value: k, text: TIPOS[k], selected: it.tipo === k ? "selected" : false }); }));
+      box.appendChild(h("div", { style: "display:flex;gap:10px;align-items:center;margin:6px 0" + (n === 1 ? ";flex-direction:column;align-items:stretch" : "") }, [img, sel,
+        n > 1 && !s.busy ? h("button", { class: "icon-btn del", type: "button", text: "Tirar", onclick: function () { try { URL.revokeObjectURL(it.url); } catch (x) {} s.items.splice(i, 1); render(); } }) : null]));
+    });
     addTo(box, msgLine(s));
     box.appendChild(h("div", { class: "actions" }, [
       h("button", { class: "btn", type: "button", text: "Cancelar", disabled: s.busy ? "disabled" : false, onclick: closeSheet }),
-      h("button", { class: "btn primary", type: "button", text: s.busy ? "Enviando…" : "Enviar", disabled: s.busy ? "disabled" : false, onclick: function () { sendPhoto(s); } })
+      h("button", { class: "btn primary", type: "button", text: s.busy ? "Enviando…" : (n === 1 ? "Enviar" : "Enviar " + n + " fotos"), disabled: s.busy ? "disabled" : false, onclick: function () { sendPhotos(s); } })
     ]));
   }
-  function sendPhoto(s) {
-    var task = s.task, tipo = s.tipo || "antes", fb = cloud.fb;
-    var tp = driveToken();
-    var big = shrink(s.file, 2000, 0.82), small = shrink(s.file, 480, 0.65);
+  function uploadOne(task, it, idx) {
+    var fb = cloud.fb, tipo = it.tipo || "antes";
     var d = new Date(), pad2 = function (n) { return String(n).padStart(2, "0"); };
-    var name = todayIso + "_" + task.id + "_" + tipo + "_" + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds()) + ".jpg";
-    s.busy = true; s.msg = "Enviando…"; render();
-    Promise.all([tp, big, small]).then(function (r) {
-      return driveUpload(r[1], name, task.id + " · " + task.title).then(function (up) {
-        return blobToDataUrl(r[2]).then(function (th) { return { up: up, th: th }; });
+    var name = todayIso + "_" + task.id + "_" + tipo + "_" + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds()) + "_" + (idx + 1) + ".jpg";
+    return Promise.all([shrink(it.file, 2000, 0.82), shrink(it.file, 480, 0.65)]).then(function (r) {
+      return driveUpload(r[0], name, task.id + " · " + task.title).then(function (up) {
+        return blobToDataUrl(r[1]).then(function (th) { return { up: up, th: th }; });
       });
     }).then(function (x) {
       var id = "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       return fb.setDoc(fb.doc(cloud.db, "fotos", id), { task: task.id, tipo: tipo, thumb: x.th, driveId: x.up.id, link: x.up.webViewLink || "", name: name, by: cloud.user.email, byName: cloud.user.name || "", at: fb.serverTimestamp() });
-    }).then(function () { closeSheet(); say("Foto enviada."); },
-      function (e) { s.busy = false; s.msg = driveErrText(e); render(); });
+    });
+  }
+  function sendPhotos(s) {
+    var task = s.task, total = s.items.length, done = 0;
+    s.busy = true; s.msg = "Enviando 1 de " + total + "…"; render();
+    function next() {
+      if (!s.items.length) { if (ui.sheet === s) closeSheet(); say(done === 1 ? "Foto enviada." : done + " fotos enviadas."); return Promise.resolve(); }
+      var it = s.items[0];
+      s.msg = "Enviando " + (done + 1) + " de " + total + "…"; render();
+      return uploadOne(task, it, done).then(function () { try { URL.revokeObjectURL(it.url); } catch (x) {} s.items.shift(); done++; return next(); });
+    }
+    driveToken().then(next).catch(function (e) {
+      s.busy = false; s.msg = (done ? done + " enviada(s). " : "") + driveErrText(e) + (s.items.length ? " Faltam " + s.items.length + " para enviar." : ""); render();
+    });
   }
   function sheetVer(box, s) {
     var f = cloud.fotos.filter(function (x) { return x.id === s.id; })[0];
