@@ -428,6 +428,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
       <input id="imp-file" type="file" accept=".json,application/json" hidden>
       <button class="btn" id="exp-csv" type="button">Exportar CSV</button>
       <button class="btn" id="drive" type="button" hidden>Fotos e Drive</button>
+      <button class="btn" id="bkp" type="button" hidden>Salvar backup no Drive</button>
       <button class="btn" id="instalar" type="button" hidden>Instalar app</button>
       <button class="btn" id="sair" type="button" hidden>Sair</button>
       <span class="status" id="status" role="status" aria-live="polite"></span>
@@ -436,6 +437,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
       <span class="ver" id="ver">VERSÃO 1.7</span>
       <span>Login Google, usuários e fotos no Drive</span>
       <span id="cloud" role="status" aria-live="polite"></span>
+      <span id="bkp-note" role="status" aria-live="polite"></span>
       <span>Tarefas e programações ficam na nuvem e também neste aparelho.</span>
     </div>
   </footer>
@@ -444,7 +446,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
 <script src="firebase-config.js"></script>
 <script>
 (function () {
-  var VERSION = "1.14";
+  var VERSION = "1.16";
   var KEY = "manutencao-quadro-v0";
   var OLD_DAYS = 30;
   var DEFAULT_COLS = [
@@ -492,6 +494,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   if (!state || !Array.isArray(state.tasks)) state = { next: 1, example: false, hideNotice: true, tasks: [] };
   if (!Array.isArray(state.cols) || !state.cols.length) state.cols = DEFAULT_COLS.map(function (c) { return { id: c.id, name: c.name, shift: c.shift }; });
   state.tasks.forEach(function (t) { if (!t.created) t.created = todayIso; delete t.due; });
+  if (!Array.isArray(state.coms)) state.coms = [];
   (function () {
     var seen = {}, mx = Math.max(0, (Number(state.next) || 1) - 1);
     state.tasks.forEach(function (t) { var r = /^OS-(\d+)$/.exec(t.id || ""); if (r) mx = Math.max(mx, +r[1]); });
@@ -643,7 +646,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     var scan = function (id) { var r = /^OS-(\d+)$/.exec(id || ""); if (r) m = Math.max(m, +r[1]); };
     state.tasks.forEach(function (t) { scan(t.id); });
     (extra || []).forEach(function (t) { scan(t.id); });
-    if (typeof cloud !== "undefined" && cloud && cloud.fotos) cloud.fotos.forEach(function (f) { scan(f.task); });
+    if (typeof cloud !== "undefined" && cloud && cloud.fotos) cloud.fotos.forEach(function (f) { scan(f.task); }); if (typeof cloud !== "undefined" && cloud && cloud.coms) cloud.coms.forEach(function (c) { scan(c.task); });
     return m;
   }
   function newTaskId(extra) { var n = maxOs(extra) + 1; state.next = n + 1; return "OS-" + pad(n); }
@@ -705,6 +708,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
         sel,
         h("span", null, [
           shareBtn(task),
+          comBtn(task),
           photoBtn(task),
           h("button", { class: "icon-btn", type: "button", text: "Editar", onclick: function () { ui.drafts = {}; ui.editing = task.id; ui.adding = null; render(); } }),
           h("button", { class: "icon-btn del", type: "button", text: "Excluir", onclick: function () { removeTask(task.id); } })
@@ -856,8 +860,23 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     });
     return "﻿" + rows.map(function (r) { return r.map(csvCell).join(";"); }).join("\r\n");
   }
+  function backupComs() {
+    var a = (typeof cloud !== "undefined" && cloud.granted) ? (cloud.coms || []) : (state.coms || []);
+    return a.map(function (c) { return { id: c.id, task: c.task, text: c.text, by: c.by, byName: c.byName || "", t: typeof c.t === "number" ? c.t : (c.at && c.at.seconds ? c.at.seconds * 1000 : 0), ed: c.ed || undefined }; });
+  }
+  function cleanComs(a, ids) {
+    if (!Array.isArray(a)) return null;
+    var out = [], seen = {};
+    a.forEach(function (c) {
+      if (!c || typeof c.text !== "string" || !c.text.trim() || typeof c.task !== "string" || out.length >= 5000) return;
+      var id = typeof c.id === "string" && /^[\w-]{1,40}$/.test(c.id) && !seen[c.id] ? c.id : "c" + Date.now().toString(36) + out.length;
+      seen[id] = true;
+      out.push({ id: id, task: c.task.slice(0, 20), text: c.text.trim().slice(0, 1000), by: String(c.by || "").slice(0, 120), byName: String(c.byName || "").slice(0, 80), t: typeof c.t === "number" ? c.t : 0, ed: typeof c.ed === "number" ? c.ed : undefined });
+    });
+    return out;
+  }
   function buildBackup() {
-    return JSON.stringify({ app: "programacao-manutencao", version: VERSION, exportedAt: new Date().toISOString(), next: state.next, cols: state.cols, tasks: state.tasks, events: state.events, evTypes: state.evTypes, funcionarios: canFunc() ? state.funcionarios : undefined }, null, 2);
+    return JSON.stringify({ app: "programacao-manutencao", version: VERSION, exportedAt: new Date().toISOString(), next: state.next, cols: state.cols, tasks: state.tasks, events: state.events, evTypes: state.evTypes, funcionarios: canFunc() ? state.funcionarios : undefined, comentarios: backupComs() }, null, 2);
   }
   function showText(filename, text) {
     ui.databox = { mode: "text", filename: filename, text: text };
@@ -925,7 +944,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
       var mx = 0; events.forEach(function (e) { if (e.id) mx = Math.max(mx, +e.id.slice(3)); });
       events.forEach(function (e) { if (!e.id) e.id = "EV-" + (++mx); });
     }
-    return { cols: cols, tasks: tasks, next: next, events: events, evTypes: evTypes, funcionarios: cleanFunc(o.funcionarios), ferias: cleanFerias(o.ferias) };
+    return { cols: cols, tasks: tasks, next: next, events: events, evTypes: evTypes, funcionarios: cleanFunc(o.funcionarios), ferias: cleanFerias(o.ferias), comentarios: cleanComs(o.comentarios) };
   }
   function readImport(file) {
     var reader = new FileReader();
@@ -943,8 +962,23 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     state.cols = d.cols; state.tasks = d.tasks; state.next = d.next; if (d.events) { state.events = d.events; state.evSeed = "1.4"; ui.cal.form = null; } if (d.evTypes) state.evTypes = d.evTypes; syncCats();
     if (d.funcionarios && canFunc()) { state.funcionarios = d.funcionarios; state.ferias = deriveFerias(); } state.example = false; state.hideNotice = true;
     ui.databox = null; ui.adding = null; ui.editing = null; ui.removing = null; ui.filter = null;
+    var nc = 0;
+    if (d.comentarios) {
+      var okT = {}; d.tasks.forEach(function (t) { okT[t.id] = true; });
+      var cs = d.comentarios.filter(function (c) { return okT[c.task]; });
+      if (cloud.granted) {
+        if (cloud.admin) {
+          var have = {}; (cloud.coms || []).forEach(function (c) { have[c.id] = true; });
+          cs.forEach(function (c) {
+            if (have[c.id]) return; nc++;
+            var rec = { task: c.task, text: c.text, by: c.by, byName: c.byName, t: c.t || Date.now(), at: cloud.fb.serverTimestamp() }; if (c.ed) rec.ed = c.ed;
+            Promise.resolve(cloud.fb.setDoc(cloud.fb.doc(cloud.db, "comentarios", c.id), rec)).catch(function () {});
+          });
+        }
+      } else { state.coms = cs; nc = cs.length; }
+    }
     save(); render();
-    say("Dados importados: " + d.cols.length + " categorias e " + d.tasks.length + " tarefas.");
+    say("Dados importados: " + d.cols.length + " categorias e " + d.tasks.length + " tarefas" + (nc ? " e " + nc + (nc === 1 ? " comentário." : " comentários.") : "."));
   }
   function renderDatabox() {
     var box = document.getElementById("databox"), d = ui.databox;
@@ -954,7 +988,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     if (d.mode === "import") {
       var n = d.data.tasks.length, nd = d.data.tasks.filter(function (t) { return t.done; }).length;
       box.appendChild(h("h2", { text: "Importar dados" }));
-      box.appendChild(h("p", { text: "O arquivo " + d.name + " traz " + d.data.cols.length + " categorias e " + n + " tarefas (" + (n - nd) + " em aberto e " + nd + " realizadas). Importar substitui tudo o que está no quadro agora." }));
+      box.appendChild(h("p", { text: "O arquivo " + d.name + " traz " + d.data.cols.length + " categorias e " + n + " tarefas (" + (n - nd) + " em aberto e " + nd + " realizadas). " + (d.data.comentarios && d.data.comentarios.length ? "O arquivo também traz " + d.data.comentarios.length + (d.data.comentarios.length === 1 ? " comentário" : " comentários") + (cloudOn() && !cloud.admin ? " (só a administradora restaura comentários)" : "") + ". " : "") + "Importar substitui tudo o que está no quadro agora." }));
       box.appendChild(h("div", { class: "actions" }, [
         h("button", { class: "btn primary", type: "button", text: "Substituir dados", onclick: function () { applyImport(d.data); } }),
         h("button", { class: "btn", type: "button", text: "Cancelar", onclick: function () { ui.databox = null; render(); } })
@@ -1417,6 +1451,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
               ]),
               h("span", null, [
                 shareBtn(t),
+                comBtn(t),
                 h("button", { class: "icon-btn", type: "button", text: "Reabrir", onclick: function () { t.done = false; delete t.doneAt; save(); render(); } }),
                 h("button", { class: "icon-btn del", type: "button", text: "Excluir", onclick: function () { removeTask(t.id); } })
               ])
@@ -1655,7 +1690,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   }
   function tokClear() { drv.tok = null; drv.exp = 0; try { localStorage.removeItem(TOK_KEY); } catch (e) {} }
   var DAPI = "https://www.googleapis.com/drive/v3/";
-  var cloud = { fb: null, app: null, db: null, ref: null, unsub: null, timer: null, ready: false, auth: null, user: null, admin: false, granted: false, accUnsub: null, subs: [], cfg: {}, fotos: [], users: [], reqs: [] };
+  var cloud = { fb: null, app: null, db: null, ref: null, unsub: null, timer: null, ready: false, auth: null, user: null, admin: false, granted: false, accUnsub: null, subs: [], cfg: {}, fotos: [], coms: [], users: [], reqs: [] };
   var drv = { tok: null, exp: 0, client: null, cb: null, eb: null, scripts: {} };
   ui.sheet = null; ui.fotoTask = null;
 
@@ -1752,7 +1787,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     if (cloud.unsub) { try { cloud.unsub(); } catch (e) {} }
     cloud.unsub = null; cloud.ready = false;
     cloud.subs.forEach(function (u) { try { u(); } catch (e) {} });
-    cloud.subs = []; cloud.fotos = []; cloud.users = []; cloud.reqs = []; cloud.cfg = {}; cloud.funcReady = false; cloud.funcSent = "";
+    cloud.subs = []; cloud.fotos = []; cloud.coms = []; cloud.users = []; cloud.reqs = []; cloud.cfg = {}; cloud.funcReady = false; cloud.funcSent = "";
   }
   function sub(ref, fn, label) {
     cloud.subs.push(cloud.fb.onSnapshot(ref, fn, function (e) {
@@ -1795,6 +1830,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     cloud.granted = true; showLogin(false);
     startSync();
     sub(fb.collection(db, "fotos"), function (snap) { var a = []; snap.forEach(function (d) { var x = d.data(); x.id = d.id; a.push(x); }); cloud.fotos = a; render(); }, "fotos");
+    sub(fb.collection(db, "comentarios"), function (snap) { var a = []; snap.forEach(function (d) { var x = d.data(); x.id = d.id; a.push(x); }); cloud.coms = a; render(); }, "comentarios");
     sub(fb.doc(db, "manutencao", "config"), function (snap) { cloud.cfg = snap.exists() ? snap.data() : {}; render(); }, "config");
     if (cloud.admin) {
       sub(fb.doc(db, "manutencao", "funcionarios"), function (snap) {
@@ -1817,7 +1853,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     cloud.granted = false; stopAll();
     if (wipe && !cloud.admin) {
       try { localStorage.removeItem(KEY); } catch (e) {}
-      state.tasks = []; state.events = []; state.funcionarios = []; state.ferias = []; cloud.known = null; knownSave(null);
+      state.tasks = []; state.events = []; state.coms = []; state.funcionarios = []; state.ferias = []; cloud.known = null; knownSave(null);
     }
     ui.sheet = null; ui.adding = null; ui.editing = null;
     render();
@@ -1922,7 +1958,54 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     document.getElementById("usuarios").hidden = !(on && cloud.admin);
     document.getElementById("drive").hidden = !(on && driveEnabled());
     document.getElementById("sair").hidden = !cloud.user;
+    renderBkp();
   }
+  /* ----- backup no Drive (administradora): manual + automático a cada 7 dias ----- */
+  var BKP_DAYS = 7, BKP_KEEP = 10, bkp = { busy: false, tried: false, msg: "" };
+  function bkpOn() { return !!(cloud.granted && cloud.admin && driveEnabled() && cloud.cfg && cloud.cfg.driveFolderId); }
+  function bkpDue() { var t = cloud.cfg && cloud.cfg.backupAt; return !t || Date.now() - t > BKP_DAYS * 864e5; }
+  function bkpLast() { var t = cloud.cfg && cloud.cfg.backupAt; return t ? fmtStamp(t) : "nunca"; }
+  function renderBkp() {
+    var b = document.getElementById("bkp"), n = document.getElementById("bkp-note"); if (!b || !n) return;
+    var on = bkpOn();
+    b.hidden = !on; b.disabled = bkp.busy;
+    n.textContent = !on ? "" : bkp.msg ? bkp.msg : (bkpDue() ? "Backup no Drive pendente (último: " + bkpLast() + ")." : "Último backup no Drive: " + bkpLast() + ".");
+    if (on && !bkp.tried && !bkp.busy && bkpDue()) {
+      var tk = tokLoad();
+      if (window.__DRIVE_TOKEN || (tk && tk.x > Date.now() + 600000)) { bkp.tried = true; runBackup(true); }
+    }
+  }
+  function bkpName() {
+    var d = new Date(), p = function (n) { return String(n).padStart(2, "0"); };
+    return "backup_manutencao_" + d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "_" + p(d.getHours()) + p(d.getMinutes()) + ".json";
+  }
+  function runBackup(auto) {
+    if (bkp.busy || !bkpOn()) return;
+    bkp.busy = true; bkp.msg = "Salvando backup no Drive…"; renderBkp();
+    var name = bkpName(), folder = cloud.cfg.driveFolderId, fb = cloud.fb;
+    /* a autorização é pedida já aqui, dentro do toque (no automático só se já houver autorização válida) */
+    driveToken(600000).then(function () {
+      var meta = { name: name, parents: [folder], mimeType: "application/json", description: "Backup automático do app Programação de Manutenção" };
+      var bd = "bkp" + Math.random().toString(36).slice(2) + Date.now();
+      var body = new Blob(["--" + bd + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify(meta) + "\r\n--" + bd + "\r\nContent-Type: application/json\r\n\r\n", buildBackup(), "\r\n--" + bd + "--"]);
+      return driveFetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name", { method: "POST", headers: { "Content-Type": "multipart/related; boundary=" + bd }, body: body });
+    }).then(function () {
+      var now = Date.now();
+      return Promise.resolve(fb.setDoc(fb.doc(cloud.db, "manutencao", "config"), { driveFolderId: folder, driveFolderUrl: cloud.cfg.driveFolderUrl || "", por: cloud.cfg.por || cloud.user.email, at: fb.serverTimestamp(), backupAt: now })).then(function () { cloud.cfg = Object.assign({}, cloud.cfg, { backupAt: now }); });
+    }).then(function () {
+      var q = "'" + folder + "' in parents and name contains 'backup_manutencao_' and trashed=false";
+      return driveFetch(DAPI + "files?q=" + encodeURIComponent(q) + "&orderBy=createdTime%20desc&pageSize=100&fields=files(id,name)").then(function (r) {
+        var old = ((r && r.files) || []).slice(BKP_KEEP);
+        return Promise.all(old.map(function (f) { return driveDelete(f.id).catch(function () {}); }));
+      }).catch(function () {});
+    }).then(function () {
+      bkp.busy = false; bkp.msg = ""; renderBkp(); say("Backup salvo no Drive: " + name);
+    }).catch(function (e) {
+      bkp.busy = false; bkp.msg = auto ? "" : "Backup não salvo: " + driveErrText(e);
+      renderBkp(); if (!auto) say(bkp.msg);
+    });
+  }
+  document.getElementById("bkp").addEventListener("click", function () { runBackup(false); });
 
   /* ----- fotos nos cartões ----- */
   function fotosOf(id) {
@@ -1943,10 +2026,88 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     var n = fotosOf(task.id).length;
     return h("button", { class: "icon-btn", type: "button", text: "Foto " + n + "/" + FOTO_MAX, title: "Adicionar foto (até " + FOTO_MAX + ")", onclick: function () { addPhoto(task); } });
   }
+  /* ----- comentários (não aparecem no cartão; só o botão com a contagem) ----- */
+  function comsOn() { return !cloudOn() || cloud.granted; }
+  function comTime(c) { return typeof c.t === "number" ? c.t : (c.at && c.at.seconds ? c.at.seconds * 1000 : 0); }
+  function comsOf(id) {
+    var a = cloudOn() ? (cloud.coms || []) : (state.coms || []);
+    return a.filter(function (c) { return c.task === id; }).sort(function (x, y) { return comTime(x) - comTime(y); });
+  }
+  function comMe() { return cloudOn() ? (cloud.user ? cloud.user.email : "") : "local"; }
+  function comBtn(task) {
+    if (!comsOn()) return null;
+    var n = comsOf(task.id).length;
+    return h("button", { class: "icon-btn", type: "button", text: n ? "Comentários · " + n : "Comentar", title: "Comentários desta tarefa", onclick: function () { ui.sheet = { kind: "coment", task: task, text: "", editing: null, msg: "" }; render(); } });
+  }
+  function fmtStamp(ms) {
+    if (!ms) return "";
+    var d = new Date(ms), p = function (n) { return String(n).padStart(2, "0"); };
+    return p(d.getDate()) + "/" + p(d.getMonth() + 1) + "/" + d.getFullYear() + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function comSave(s) {
+    var txt = (s.text || "").trim().slice(0, 1000), task = s.task;
+    if (!txt) return;
+    var me = comMe(), name = cloudOn() ? ((cloud.user && (cloud.user.name || cloud.user.email)) || "") : "Neste aparelho";
+    if (s.editing) {
+      var c = comsOf(task.id).filter(function (x) { return x.id === s.editing; })[0];
+      if (!c) { s.editing = null; render(); return; }
+      if (cloudOn()) {
+        var rec = { task: c.task, text: txt, by: c.by, byName: c.byName || "", t: c.t || comTime(c), at: c.at || cloud.fb.serverTimestamp(), ed: Date.now() };
+        s.busy = true; render();
+        Promise.resolve(cloud.fb.setDoc(cloud.fb.doc(cloud.db, "comentarios", c.id), rec)).then(function () { s.busy = false; s.editing = null; s.text = ""; s.msg = ""; render(); },
+          function () { s.busy = false; s.msg = "Não foi possível salvar a alteração. Confira se as regras novas do Firebase foram publicadas."; render(); });
+      } else { c.text = txt; c.ed = Date.now(); localSave(); s.editing = null; s.text = ""; render(); }
+      return;
+    }
+    var id = "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), now = Date.now();
+    if (cloudOn()) {
+      var fb = cloud.fb;
+      s.busy = true; render();
+      Promise.resolve(fb.setDoc(fb.doc(cloud.db, "comentarios", id), { task: task.id, text: txt, by: me, byName: name, t: now, at: fb.serverTimestamp() })).then(function () { s.busy = false; s.text = ""; s.msg = ""; render(); },
+        function () { s.busy = false; s.msg = "Não foi possível salvar o comentário. Confira se as regras novas do Firebase foram publicadas."; render(); });
+    } else { state.coms.push({ id: id, task: task.id, text: txt, by: me, byName: name, t: now }); localSave(); s.text = ""; render(); }
+  }
+  function comDelete(s, c) {
+    if (cloudOn()) Promise.resolve(cloud.fb.deleteDoc(cloud.fb.doc(cloud.db, "comentarios", c.id))).catch(function () { s.msg = "Não foi possível apagar."; render(); });
+    else { state.coms = state.coms.filter(function (x) { return x.id !== c.id; }); localSave(); render(); }
+  }
+  function sheetComent(box, s) {
+    var task = s.task, list = comsOf(task.id), me = comMe();
+    box.appendChild(h("h2", { text: "Comentários · " + task.id }));
+    box.appendChild(h("p", { class: "ev-meta", style: "margin:0 0 6px", text: task.title }));
+    if (!list.length) box.appendChild(h("p", { class: "hint", style: "margin:6px 0", text: "Nenhum comentário ainda." }));
+    var wrap = h("div", { style: "display:flex;flex-direction:column;gap:8px;max-height:45vh;overflow:auto;margin:6px 0" });
+    list.forEach(function (c) {
+      var mine = c.by === me, canDel = mine || (cloudOn() && cloud.admin);
+      wrap.appendChild(h("div", { class: "com-item", style: "border:1px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--col)" }, [
+        h("div", { style: "white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px", text: c.text }),
+        h("div", { class: "ev-meta", style: "margin-top:4px", text: (c.byName || c.by || "") + (comTime(c) ? " · " + fmtStamp(comTime(c)) : "") + (c.ed ? " · editado" : "") }),
+        (mine || canDel) && !s.busy ? h("div", { style: "display:flex;gap:6px;margin-top:4px" }, [
+          mine ? h("button", { class: "icon-btn", type: "button", text: "Editar", onclick: function () { s.editing = c.id; s.text = c.text; s.focus = true; render(); } }) : null,
+          canDel ? h("button", { class: "icon-btn del", type: "button", text: "Apagar", onclick: function () { comDelete(s, c); } }) : null
+        ]) : null
+      ]));
+    });
+    box.appendChild(wrap);
+    var ta = h("textarea", { id: "com-text", rows: "3", maxlength: "1000", placeholder: s.editing ? "Editar comentário" : "Escreva um comentário…", "aria-label": "Comentário", style: "width:100%;box-sizing:border-box" });
+    ta.value = s.text || "";
+    ta.addEventListener("input", function () { s.text = ta.value; });
+    ta.addEventListener("focus", function () { s.focus = true; });
+    ta.addEventListener("blur", function () { s.focus = false; });
+    box.appendChild(ta);
+    addTo(box, msgLine(s));
+    box.appendChild(h("div", { class: "actions" }, [
+      h("button", { class: "btn", type: "button", text: s.editing ? "Cancelar edição" : "Fechar", onclick: function () { if (s.editing) { s.editing = null; s.text = ""; render(); } else closeSheet(); } }),
+      h("button", { class: "btn primary", type: "button", text: s.busy ? "Salvando…" : (s.editing ? "Salvar" : "Comentar"), disabled: s.busy ? "disabled" : false, onclick: function () { comSave(s); } })
+    ]));
+    if (s.focus) setTimeout(function () { try { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } catch (x) {} }, 0);
+  }
   function removeTask(id) {
     state.tasks = state.tasks.filter(function (x) { return x.id !== id; });
     save();
     if (cloud.granted) fotosOf(id).forEach(function (f) { Promise.resolve(cloud.fb.deleteDoc(cloud.fb.doc(cloud.db, "fotos", f.id))).catch(function () {}); });
+    if (cloud.granted) comsOf(id).forEach(function (c) { if (c.by === (cloud.user && cloud.user.email) || cloud.admin) Promise.resolve(cloud.fb.deleteDoc(cloud.fb.doc(cloud.db, "comentarios", c.id))).catch(function () {}); });
+    else { state.coms = state.coms.filter(function (c) { return c.task !== id; }); localSave(); }
     render();
   }
   function openPicker() { var f = document.getElementById("foto-file"); try { f.value = ""; } catch (x) {} f.click(); }
@@ -2137,6 +2298,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     else if (s.kind === "drive") sheetDrive(box, s);
     else if (s.kind === "foto-novo") sheetNovo(box, s);
     else if (s.kind === "foto-ver") sheetVer(box, s);
+    else if (s.kind === "coment") sheetComent(box, s);
     else if (s.kind === "enviar") sheetEnviar(box, s);
     else sheetAviso(box, s);
   }
