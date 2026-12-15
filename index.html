@@ -286,6 +286,10 @@ form.ev-form { max-width: 560px; }
 .func-name { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
 .func-meta { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .func-meta a { color: var(--accent); }
+.func-card.off { background: rgba(192, 57, 43, 0.09); border-color: rgba(192, 57, 43, 0.35); border-left: 4px solid #c0392b; }
+.badge-off { background: rgba(192, 57, 43, 0.16); color: var(--fg); border: 1px solid rgba(192, 57, 43, 0.45); font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 10px; white-space: nowrap; }
+.func-filter { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.func-filter select { min-width: 0; max-width: 100%; }
 .badge-fer { background: var(--mid-soft); color: var(--mid); font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 10px; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
 .fer-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, .7fr) minmax(0, 1.1fr); gap: 6px; align-items: end; }
 .fer-row .btn { grid-column: 1 / -1; justify-self: end; }
@@ -440,7 +444,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
 <script src="firebase-config.js"></script>
 <script>
 (function () {
-  var VERSION = "1.13";
+  var VERSION = "1.14";
   var KEY = "manutencao-quadro-v0";
   var OLD_DAYS = 30;
   var DEFAULT_COLS = [
@@ -546,7 +550,8 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
       fer.sort(function (a, b) { return a.ini.localeCompare(b.ini); });
       out.push({ id: id, nome: x.nome.trim().slice(0, 60), cargo: String(x.cargo || "").trim().slice(0, 40), contato: String(x.contato || "").trim().slice(0, 40),
         entrada: hhmm.test(x.entrada) ? x.entrada : "", saida: hhmm.test(x.saida) ? x.saida : "",
-        contratacao: validDate(x.contratacao) ? x.contratacao : "", aniversario: validDate(x.aniversario) ? x.aniversario : "", ferias: fer });
+        contratacao: validDate(x.contratacao) ? x.contratacao : "", aniversario: validDate(x.aniversario) ? x.aniversario : "",
+        desligamento: validDate(x.desligamento) && !(validDate(x.contratacao) && x.desligamento < x.contratacao) ? x.desligamento : "", ferias: fer });
     });
     return out;
   }
@@ -561,7 +566,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   }
   function deriveFerias() {
     var out = [];
-    (state.funcionarios || []).forEach(function (f) { f.ferias.forEach(function (p, i) { out.push({ id: f.id + "-" + i, nome: f.nome, ini: p.ini, fim: p.fim }); }); });
+    (state.funcionarios || []).forEach(function (f) { f.ferias.forEach(function (p, i) { if (f.desligamento && p.ini > f.desligamento) return; out.push({ id: f.id + "-" + i, nome: f.nome, ini: p.ini, fim: p.fim }); }); });
     return out;
   }
   state.funcionarios = cleanFunc(state.funcionarios) || [];
@@ -585,7 +590,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     state.evSeed = "1.4";
   }
   state.ver = VERSION;
-  var ui = { drafts: {}, adding: null, editing: null, settings: false, removing: null, filter: null, view: "quadro", wopen: false, wmode: "ambos", cal: { month: todayIso.slice(0, 7), form: null }, dash: { status: "todas", from: null, to: null }, func: { draft: null, editId: null, removing: null } };
+  var ui = { drafts: {}, adding: null, editing: null, settings: false, removing: null, filter: null, view: "quadro", wopen: false, wmode: "ambos", cal: { month: todayIso.slice(0, 7), form: null }, dash: { status: "todas", from: null, to: null }, func: { draft: null, editId: null, removing: null, filter: "ativos" } };
   function matches(t) {
     if (t.done) return false;
     if (!ui.filter) return true;
@@ -1251,22 +1256,24 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
 
 
   /* ----- aba Funcionários ----- */
-  function newFunc() { return { id: "F" + Date.now().toString(36), nome: "", cargo: "", contato: "", entrada: "", saida: "", contratacao: "", aniversario: "", ferias: [] }; }
-  function tenure(iso) {
-    var a = iso.split("-").map(Number), b = todayIso.split("-").map(Number);
+  function newFunc() { return { id: "F" + Date.now().toString(36), nome: "", cargo: "", contato: "", entrada: "", saida: "", contratacao: "", aniversario: "", desligamento: "", ferias: [] }; }
+  function isOff(f) { return !!f.desligamento && f.desligamento <= todayIso; }
+  function tenure(iso, end) {
+    var a = iso.split("-").map(Number), b = (end || todayIso).split("-").map(Number);
     var m = (b[0] - a[0]) * 12 + (b[1] - a[1]) - (b[2] < a[2] ? 1 : 0);
     if (m < 0) return "contratação futura";
     var y = Math.floor(m / 12), r = m % 12, t = [];
     if (y) t.push(y + (y === 1 ? " ano" : " anos"));
     if (r) t.push(r + (r === 1 ? " mês" : " meses"));
+    if (end) return t.length ? "trabalhou " + t.join(" e ") : "trabalhou menos de 1 mês";
     return t.length ? t.join(" e ") + " de casa" : "menos de 1 mês de casa";
   }
-  function birthInfo(iso) {
+  function birthInfo(iso, quiet) {
     var a = iso.split("-").map(Number), t = todayIso.split("-").map(Number);
     var today = new Date(t[0], t[1] - 1, t[2]), next = new Date(t[0], a[1] - 1, a[2]);
     if (next < today) next = new Date(t[0] + 1, a[1] - 1, a[2]);
     var days = Math.round((next - today) / 86400000), age = next.getFullYear() - a[0];
-    var when = days === 0 ? "hoje" : days === 1 ? "amanhã" : days <= 30 ? "em " + days + " dias" : "";
+    var when = quiet ? "" : days === 0 ? "hoje" : days === 1 ? "amanhã" : days <= 30 ? "em " + days + " dias" : "";
     return "Aniversário " + String(a[2]).padStart(2, "0") + "/" + String(a[1]).padStart(2, "0") + (age > 0 && age < 120 ? " · faz " + age + " anos" : "") + (when ? " (" + when + ")" : "");
   }
   function contactEl(c) {
@@ -1289,7 +1296,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     var cargo = inp("fn-c", "text", "cargo", { maxlength: "40" });
     var contato = inp("fn-t", "text", "contato", { maxlength: "40", placeholder: "Telefone, WhatsApp ou e-mail" });
     var ent = inp("fn-e", "time", "entrada"), sai = inp("fn-s", "time", "saida");
-    var cont = inp("fn-h", "date", "contratacao"), ani = inp("fn-a", "date", "aniversario");
+    var cont = inp("fn-h", "date", "contratacao"), ani = inp("fn-a", "date", "aniversario"), desl = inp("fn-d", "date", "desligamento");
     var ferBox = h("div", { style: "display:flex;flex-direction:column;gap:6px" });
     d.ferias.forEach(function (p, i) {
       if (!p.dias) p.dias = validDate(p.ini) && validDate(p.fim) && p.fim >= p.ini ? spanDays(p.ini, p.fim) : 0;
@@ -1316,7 +1323,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
       h("label", { for: nome.id }, ["Nome", nome]),
       h("div", { class: "row" }, [h("label", { for: cargo.id }, ["Cargo", cargo]), h("label", { for: contato.id }, ["Contato", contato])]),
       h("div", { class: "row3" }, [h("label", { for: ent.id }, ["Entrada", ent]), h("label", { for: sai.id }, ["Saída", sai]), h("label", { for: cont.id }, ["Contratação", cont])]),
-      h("div", { class: "row" }, [h("label", { for: ani.id }, ["Aniversário (data de nascimento)", ani])]),
+      h("div", { class: "row" }, [h("label", { for: ani.id }, ["Aniversário (data de nascimento)", ani]), h("label", { for: desl.id }, ["Data de desligamento (opcional)", desl])]),
       h("div", { style: "font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em" }, ["Períodos de férias"]),
       ferBox,
       h("div", null, [h("button", { class: "btn", type: "button", text: "+ Adicionar período de férias", onclick: function () { d.ferias.push({ ini: "", fim: "", dias: 0 }); render(); } })]),
@@ -1327,13 +1334,14 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     ]);
   }
   function funcCard(f) {
-    var F = ui.func, vac = f.ferias.some(function (p) { return p.ini <= todayIso && todayIso <= p.fim; });
+    var F = ui.func, off = isOff(f), vac = !off && f.ferias.some(function (p) { return p.ini <= todayIso && todayIso <= p.fim; });
     var meta = [];
     var line1 = [f.cargo, f.entrada || f.saida ? (f.entrada || "?") + " às " + (f.saida || "?") : ""].filter(Boolean).join(" · ");
     if (line1) meta.push(h("div", { class: "func-meta", text: line1 }));
     if (f.contato) meta.push(h("div", { class: "func-meta" }, [contactEl(f.contato)]));
-    if (f.contratacao) meta.push(h("div", { class: "func-meta", text: "Contratado em " + fmtDate(f.contratacao) + " · " + tenure(f.contratacao) }));
-    if (f.aniversario) meta.push(h("div", { class: "func-meta", text: birthInfo(f.aniversario) }));
+    if (f.contratacao) meta.push(h("div", { class: "func-meta", text: "Contratado em " + fmtDate(f.contratacao) + " · " + tenure(f.contratacao, f.desligamento && off ? f.desligamento : "") }));
+    if (f.desligamento && !off) meta.push(h("div", { class: "func-meta", text: "Desligamento programado para " + fmtDate(f.desligamento) }));
+    if (f.aniversario) meta.push(h("div", { class: "func-meta", text: birthInfo(f.aniversario, off) }));
     if (f.ferias.length) {
       meta.push(h("div", { class: "func-meta", style: "margin-top:4px;font-weight:600", text: "Férias" }));
       f.ferias.forEach(function (p) {
@@ -1343,8 +1351,8 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
       if (f.ferias.length > 1) meta.push(h("div", { class: "func-meta", text: "Total: " + diasTxt(f.ferias.reduce(function (t, p) { return t + spanDays(p.ini, p.fim); }, 0)) }));
     }
     var rm = F.removing === f.id;
-    return h("article", { class: "func-card" }, [
-      h("div", { class: "func-head" }, [h("span", { class: "func-name", text: f.nome }), vac ? h("span", { class: "badge-fer", text: "De férias" }) : null])
+    return h("article", { class: "func-card" + (off ? " off" : "") }, [
+      h("div", { class: "func-head" }, [h("span", { class: "func-name", text: f.nome }), vac ? h("span", { class: "badge-fer", text: "De férias" }) : null, off ? h("span", { class: "badge-off", text: "Desligado em " + fmtDate(f.desligamento) }) : null])
     ].concat(meta, [
       rm ? h("div", { class: "set-confirm" }, [
         h("span", { text: "Remover " + f.nome + "? Os períodos de férias também saem do calendário." }),
@@ -1360,7 +1368,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     var box = document.getElementById("func"); box.textContent = "";
     var F = ui.func;
     box.appendChild(h("div", { class: "cal-head" }, [
-      h("h2", { text: "Funcionários · " + state.funcionarios.length }),
+      h("h2", { text: "Funcionários · " + state.funcionarios.filter(function (f) { return !isOff(f); }).length }),
       h("span", { class: "grow" }),
       h("button", { class: "btn primary", type: "button", text: "+ Novo funcionário", onclick: function () { F.draft = newFunc(); F.editId = null; F.removing = null; render(); } })
     ]));
@@ -1368,8 +1376,17 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
       ? "Esta aba é visível só para a administradora. As férias lançadas aparecem no calendário para toda a equipe (apenas nome e período)."
       : "Os períodos de férias lançados aparecem no calendário." }));
     if (F.draft) box.appendChild(funcForm());
-    var list = state.funcionarios.slice().sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" }); });
-    if (!list.length && !F.draft) box.appendChild(h("p", { class: "hint", text: "Nenhum funcionário cadastrado. Use “+ Novo funcionário”." }));
+    var nOff = state.funcionarios.filter(isOff).length, nOn = state.funcionarios.length - nOff;
+    var flt = h("select", { id: "fn-filtro", "aria-label": "Filtrar funcionários", onchange: function (e) { F.filter = e.target.value; render(); } }, [
+      h("option", { value: "ativos", text: "Ativos (" + nOn + ")", selected: F.filter === "ativos" ? "selected" : false }),
+      h("option", { value: "desligados", text: "Desligados (" + nOff + ")", selected: F.filter === "desligados" ? "selected" : false }),
+      h("option", { value: "todos", text: "Todos (" + state.funcionarios.length + ")", selected: F.filter === "todos" ? "selected" : false })
+    ]);
+    if (state.funcionarios.length) box.appendChild(h("div", { class: "func-filter" }, [h("label", { for: "fn-filtro", text: "Mostrar" }), flt]));
+    var byName = function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" }); };
+    var list = state.funcionarios.filter(function (f) { return F.filter === "todos" || (F.filter === "desligados" ? isOff(f) : !isOff(f)); }).sort(function (a, b) { return (isOff(a) - isOff(b)) || byName(a, b); });
+    if (state.funcionarios.length && !list.length && !F.draft) box.appendChild(h("p", { class: "hint", text: F.filter === "desligados" ? "Nenhum funcionário desligado." : "Nenhum funcionário nesta lista." }));
+    if (!state.funcionarios.length && !F.draft) box.appendChild(h("p", { class: "hint", text: "Nenhum funcionário cadastrado. Use “+ Novo funcionário”." }));
     box.appendChild(h("div", { class: "func-list" }, list.map(funcCard)));
   }
 
@@ -1944,13 +1961,8 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     var free = FOTO_MAX - fotosOf(task.id).length;
     if (free <= 0) { ui.sheet = { kind: "aviso", msg: "Esta tarefa já tem " + FOTO_MAX + " fotos. Apague uma para enviar outra." }; render(); return; }
     ui.fotoTask = task;
-    var s = ui.sheet = { kind: "foto-teste", task: task, msg: "Testando o Drive…", free: free }; render();
-    testDrive().then(function () {
-      if (ui.sheet !== s) return;
-      s.ok = true; s.msg = "Drive funcionando. Escolha até " + free + (free === 1 ? " foto." : " fotos.");
-      if (navigator.userActivation && navigator.userActivation.isActive) { ui.sheet = null; render(); openPicker(); }
-      else render();
-    }, function (e) { if (ui.sheet !== s) return; s.fail = true; s.msg = driveErrText(e); render(); });
+    loadGis().catch(function () {});
+    openPicker();
   }
   document.getElementById("foto-file").addEventListener("change", function (e) {
     var all = Array.prototype.slice.call(e.target.files || []);
@@ -2018,12 +2030,17 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     }));
   }
   function loadGis() { return (window.google && window.google.accounts && window.google.accounts.oauth2) ? Promise.resolve() : loadScript("https://accounts.google.com/gsi/client"); }
-  function driveToken() {
+  /* minMs: quanto tempo de validade o token ainda precisa ter; se tiver menos, pede outro.
+     Quando a biblioteca do Google já está carregada, o pedido sai de forma síncrona (dentro do toque do usuário),
+     que é o que o celular exige para não bloquear a janela do Google. */
+  function driveToken(minMs) {
+    var need = typeof minMs === "number" ? minMs : 60000;
     if (window.__DRIVE_TOKEN) return Promise.resolve(window.__DRIVE_TOKEN);
-    if (drv.tok && Date.now() < drv.exp - 60000) return Promise.resolve(drv.tok);
+    if (drv.tok && Date.now() < drv.exp - need) return Promise.resolve(drv.tok);
     var saved = tokLoad();
-    if (saved) { drv.tok = saved.t; drv.exp = saved.x; return Promise.resolve(drv.tok); }
-    return loadGis().then(function () {
+    if (saved && saved.x > Date.now() + need) { drv.tok = saved.t; drv.exp = saved.x; return Promise.resolve(drv.tok); }
+    var gisReady = !!(window.google && window.google.accounts && window.google.accounts.oauth2);
+    var ask = function () {
       return new Promise(function (ok, bad) {
         if (!drv.client) drv.client = window.google.accounts.oauth2.initTokenClient({ client_id: CFG.drive.clientId, scope: LOGIN_SCOPE,
           callback: function (r) { drv.cb(r); }, error_callback: function (e) { drv.eb(e); } });
@@ -2034,7 +2051,8 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
         drv.eb = function (e) { bad(new Error((e && e.type) || "popup")); };
         drv.client.requestAccessToken({ login_hint: cloud.user ? cloud.user.email : undefined });
       });
-    });
+    };
+    return gisReady ? ask() : loadGis().then(ask);
   }
   function driveFetch(url, opts) {
     return driveToken().then(function (tok) {
@@ -2049,7 +2067,7 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   }
   function driveErrText(e) {
     var m = (e && e.message) || "", st = e && e.status;
-    if (/popup|cancel|access_denied|token/.test(m)) return "A autorização do Google foi cancelada ou bloqueada. Tente de novo e permita o acesso ao Drive.";
+    if (/popup|cancel|access_denied|token/.test(m)) return "O Google bloqueou ou cancelou a autorização. Toque em “Reconectar e enviar” e permita o acesso ao Drive.";
     if (st === 404 || st === 403) return "Sem acesso à pasta de fotos. Abra “Fotos e Drive” e conecte-se à pasta.";
     if (st === 401) return "A sessão do Google expirou. Tente de novo.";
     if (m === "config") return "Faltam dados do Drive no firebase-config.js (apiKey e appId).";
@@ -2117,7 +2135,6 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     m.onclick = function (e) { if (e.target === m) closeSheet(); };
     if (s.kind === "users") sheetUsers(box, s);
     else if (s.kind === "drive") sheetDrive(box, s);
-    else if (s.kind === "foto-teste") sheetTeste(box, s);
     else if (s.kind === "foto-novo") sheetNovo(box, s);
     else if (s.kind === "foto-ver") sheetVer(box, s);
     else if (s.kind === "enviar") sheetEnviar(box, s);
@@ -2243,14 +2260,6 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     box.appendChild(h("div", { class: "actions" }, acts));
   }
 
-  function sheetTeste(box, s) {
-    box.appendChild(h("h2", { text: "Fotos · " + s.task.id }));
-    addTo(box, msgLine(s));
-    var acts = [h("button", { class: "btn", type: "button", text: "Cancelar", onclick: closeSheet })];
-    if (s.ok) acts.push(h("button", { class: "btn primary", type: "button", text: "Escolher fotos", onclick: function () { ui.sheet = null; render(); openPicker(); } }));
-    if (s.fail) acts.push(h("button", { class: "btn primary", type: "button", text: "Fotos e Drive", onclick: function () { ui.sheet = { kind: "drive", msg: s.msg }; render(); } }));
-    box.appendChild(h("div", { class: "actions" }, acts));
-  }
   function sheetNovo(box, s) {
     var task = s.task, n = s.items.length;
     box.appendChild(h("h2", { text: (n === 1 ? "Nova foto · " : n + " fotos · ") + task.id }));
@@ -2265,7 +2274,8 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
     addTo(box, msgLine(s));
     box.appendChild(h("div", { class: "actions" }, [
       h("button", { class: "btn", type: "button", text: "Cancelar", disabled: s.busy ? "disabled" : false, onclick: closeSheet }),
-      h("button", { class: "btn primary", type: "button", text: s.busy ? "Enviando…" : (n === 1 ? "Enviar" : "Enviar " + n + " fotos"), disabled: s.busy ? "disabled" : false, onclick: function () { sendPhotos(s); } })
+      s.noAccess ? h("button", { class: "btn", type: "button", text: "Fotos e Drive", onclick: function () { ui.sheet = { kind: "drive", msg: s.msg }; render(); } }) : null,
+      h("button", { class: "btn primary", type: "button", text: s.busy ? "Enviando…" : (s.retry ? "Reconectar e enviar" : (n === 1 ? "Enviar" : "Enviar " + n + " fotos")), disabled: s.busy ? "disabled" : false, onclick: function () { sendPhotos(s); } })
     ]));
   }
   function uploadOne(task, it, idx) {
@@ -2283,15 +2293,17 @@ form.ev-form .row3 input { width: 100%; min-width: 0; max-width: 100%; }
   }
   function sendPhotos(s) {
     var task = s.task, total = s.items.length, done = 0;
-    s.busy = true; s.msg = "Enviando 1 de " + total + "…"; render();
+    s.busy = true; s.retry = false; s.noAccess = false; s.msg = "Conectando ao Drive…"; render();
     function next() {
       if (!s.items.length) { if (ui.sheet === s) closeSheet(); say(done === 1 ? "Foto enviada." : done + " fotos enviadas."); return Promise.resolve(); }
       var it = s.items[0];
       s.msg = "Enviando " + (done + 1) + " de " + total + "…"; render();
       return uploadOne(task, it, done).then(function () { try { URL.revokeObjectURL(it.url); } catch (x) {} s.items.shift(); done++; return next(); });
     }
-    driveToken().then(next).catch(function (e) {
-      s.busy = false; s.msg = (done ? done + " enviada(s). " : "") + driveErrText(e) + (s.items.length ? " Faltam " + s.items.length + " para enviar." : ""); render();
+    /* o pedido de autorização sai agora, dentro do toque em Enviar (o celular exige isso) */
+    driveToken(600000).then(testDrive).then(next).catch(function (e) {
+      s.busy = false; s.retry = true; s.noAccess = !!(e && (e.status === 403 || e.status === 404));
+      s.msg = (done ? done + " enviada(s). " : "") + driveErrText(e) + (s.items.length ? " As " + s.items.length + " foto(s) escolhida(s) continuam aqui." : ""); render();
     });
   }
   function sheetVer(box, s) {
